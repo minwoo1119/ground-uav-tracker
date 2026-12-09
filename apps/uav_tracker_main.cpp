@@ -3,6 +3,7 @@
 #include "uav/core/runtime_config.hpp"
 #include "uav/detection/mot_replay_detector.hpp"
 #include "uav/detection/onnx_yolox_detector.hpp"
+#include "uav/telemetry/metrics_logger.hpp"
 #include "uav/telemetry/mot_track_writer.hpp"
 #include "uav/tracking/kalman_iou_tracker.hpp"
 #include "uav/video/mot_sequence_source.hpp"
@@ -59,27 +60,32 @@ class EmptyTracker final : public uav::ITracker {
   }
 };
 
-class CountingMetricsSink final : public uav::IMetricsSink {
- public:
-  void write(const uav::FrameMetrics& metrics) override {
-    ++writes;
-    total_processing_us += metrics.processing_time.count();
+void print_latency_summary(const uav::MetricsSummary& summary) {
+  std::cout << "  total_processing_us: " << summary.total_processing_us << '\n';
+  if (summary.frame_count > 0U) {
+    std::cout << "  processing_us (p50/p95/max): "
+              << summary.processing.p50_us << " / " << summary.processing.p95_us
+              << " / " << summary.processing.max_us << '\n'
+              << "  detection_us  (p50/p95/max): "
+              << summary.detection.p50_us << " / " << summary.detection.p95_us
+              << " / " << summary.detection.max_us << '\n'
+              << "  tracking_us   (p50/p95/max): "
+              << summary.tracking.p50_us << " / " << summary.tracking.p95_us
+              << " / " << summary.tracking.max_us << '\n';
   }
-  std::size_t writes{};
-  std::int64_t total_processing_us{};
-};
+}
 
 int run_self_check() {
   SingleFrameSource source;
   EmptyDetector detector;
   EmptyTracker tracker;
-  CountingMetricsSink metrics_sink;
+  uav::MetricsAggregator metrics_sink;
   uav::TrackingPipeline pipeline{source, detector, tracker, metrics_sink};
   const auto summary = pipeline.run();
   const bool ok = summary.frames_processed == 1U &&
                   summary.detections_produced == 0U &&
                   summary.tracks_produced == 0U &&
-                  metrics_sink.writes == 1U;
+                  metrics_sink.count() == 1U;
   std::cout << (ok ? "self-check: OK" : "self-check: FAILED") << '\n'
             << "No detector model or tracker implementation was used.\n";
   return ok ? 0 : 1;
@@ -87,14 +93,31 @@ int run_self_check() {
 
 int run_mot_replay(
     const std::filesystem::path& sequence_dir,
-    const std::optional<std::filesystem::path>& output_tracks_path) {
+    const std::optional<std::filesystem::path>& output_tracks_path,
+    const std::optional<std::filesystem::path>& output_metrics_path) {
   if (output_tracks_path.has_value()) {
     uav::validate_mot_track_output_path(*output_tracks_path, sequence_dir);
   }
+  if (output_metrics_path.has_value()) {
+    std::vector<std::filesystem::path> protected_paths{
+        sequence_dir / "seqinfo.ini",
+        sequence_dir / "gt" / "gt.txt",
+    };
+    if (output_tracks_path.has_value()) {
+      protected_paths.push_back(*output_tracks_path);
+    }
+    uav::validate_metrics_output_path(*output_metrics_path, protected_paths);
+  }
+
   uav::MotSequenceFrameSource source{sequence_dir};
   uav::MotReplayDetector detector{sequence_dir};
   uav::KalmanIoUTracker tracker{};
-  CountingMetricsSink metrics_sink;
+  std::optional<uav::CsvMetricsWriter> metrics_writer;
+  if (output_metrics_path.has_value()) {
+    metrics_writer.emplace(*output_metrics_path);
+  }
+  uav::MetricsAggregator metrics_sink{
+      metrics_writer.has_value() ? &metrics_writer.value() : nullptr};
   std::optional<uav::MotTrackWriter> track_writer;
   if (output_tracks_path.has_value()) {
     track_writer.emplace(*output_tracks_path);
@@ -108,16 +131,20 @@ int run_mot_replay(
       track_writer.has_value() ? &track_writer.value() : nullptr,
   };
   const auto summary = pipeline.run();
+  const auto metrics_summary = metrics_sink.summarize();
 
   std::cout << "mot-replay: " << source.info().name << '\n'
             << "  frames_processed:    " << summary.frames_processed << '\n'
             << "  detections_produced: " << summary.detections_produced << '\n'
-            << "  tracks_produced:     " << summary.tracks_produced << '\n'
-            << "  total_processing_us: " << metrics_sink.total_processing_us
-            << '\n';
+            << "  tracks_produced:     " << summary.tracks_produced << '\n';
+  print_latency_summary(metrics_summary);
   if (track_writer.has_value()) {
     std::cout << "  tracks_output:       "
               << track_writer->output_path().string() << '\n';
+  }
+  if (metrics_writer.has_value()) {
+    std::cout << "  metrics_output:      "
+              << metrics_writer->output_path().string() << '\n';
   }
   return 0;
 }
@@ -126,11 +153,22 @@ int run_video_inference(
     const std::filesystem::path& config_path,
     const std::filesystem::path& input_path,
     const std::optional<std::filesystem::path>& output_tracks_path,
-    const std::optional<std::filesystem::path>& output_video_path) {
+    const std::optional<std::filesystem::path>& output_video_path,
+    const std::optional<std::filesystem::path>& output_metrics_path) {
   const auto config = uav::load_runtime_config(config_path);
   if (output_video_path.has_value()) {
     uav::validate_video_output_path(*output_video_path, input_path,
                                     output_tracks_path);
+  }
+  if (output_metrics_path.has_value()) {
+    std::vector<std::filesystem::path> protected_paths{input_path};
+    if (output_tracks_path.has_value()) {
+      protected_paths.push_back(*output_tracks_path);
+    }
+    if (output_video_path.has_value()) {
+      protected_paths.push_back(*output_video_path);
+    }
+    uav::validate_metrics_output_path(*output_metrics_path, protected_paths);
   }
   if (!uav::OpenCvFrameSource::is_compiled_with_opencv()) {
     throw std::runtime_error(
@@ -146,7 +184,12 @@ int run_video_inference(
   uav::OpenCvFrameSource source{input_path};
   uav::OnnxYoloXDetector detector{config.detector};
   uav::KalmanIoUTracker tracker{config.tracker};
-  CountingMetricsSink metrics_sink;
+  std::optional<uav::CsvMetricsWriter> metrics_writer;
+  if (output_metrics_path.has_value()) {
+    metrics_writer.emplace(*output_metrics_path);
+  }
+  uav::MetricsAggregator metrics_sink{
+      metrics_writer.has_value() ? &metrics_writer.value() : nullptr};
   std::optional<uav::MotTrackWriter> track_writer;
   if (output_tracks_path.has_value()) {
     track_writer.emplace(*output_tracks_path);
@@ -173,13 +216,13 @@ int run_video_inference(
   if (video_visualizer.has_value()) {
     video_visualizer->close();
   }
+  const auto metrics_summary = metrics_sink.summarize();
 
   std::cout << "video-inference: " << input_path.string() << '\n'
             << "  frames_processed:    " << summary.frames_processed << '\n'
             << "  detections_produced: " << summary.detections_produced << '\n'
-            << "  tracks_produced:     " << summary.tracks_produced << '\n'
-            << "  total_processing_us: " << metrics_sink.total_processing_us
-            << '\n';
+            << "  tracks_produced:     " << summary.tracks_produced << '\n';
+  print_latency_summary(metrics_summary);
   if (track_writer.has_value()) {
     std::cout << "  tracks_output:       "
               << track_writer->output_path().string() << '\n';
@@ -187,6 +230,10 @@ int run_video_inference(
   if (video_visualizer.has_value()) {
     std::cout << "  video_output:        "
               << video_visualizer->output_path().string() << '\n';
+  }
+  if (metrics_writer.has_value()) {
+    std::cout << "  metrics_output:      "
+              << metrics_writer->output_path().string() << '\n';
   }
   return 0;
 }
@@ -217,6 +264,10 @@ int main(int argc, char* argv[]) {
             options.output_tracks_path.has_value()
                 ? std::optional<std::filesystem::path>{
                       *options.output_tracks_path}
+                : std::nullopt,
+            options.output_metrics_path.has_value()
+                ? std::optional<std::filesystem::path>{
+                      *options.output_metrics_path}
                 : std::nullopt);
       case uav::CliAction::run:
         break;
@@ -232,6 +283,10 @@ int main(int argc, char* argv[]) {
         options.output_video_path.has_value()
             ? std::optional<std::filesystem::path>{
                   *options.output_video_path}
+            : std::nullopt,
+        options.output_metrics_path.has_value()
+            ? std::optional<std::filesystem::path>{
+                  *options.output_metrics_path}
             : std::nullopt);
   } catch (const std::invalid_argument& error) {
     std::cerr << "error: " << error.what() << "\n\n" << uav::cli_usage();

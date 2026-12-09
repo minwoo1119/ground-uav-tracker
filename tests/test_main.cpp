@@ -7,6 +7,7 @@
 #include "uav/detection/yolox_preprocessor.hpp"
 #include "uav/detection/yolox_postprocessor.hpp"
 #include "uav/telemetry/frame_observer.hpp"
+#include "uav/telemetry/metrics_logger.hpp"
 #include "uav/telemetry/mot_track_writer.hpp"
 #include "uav/telemetry/track_sink.hpp"
 #include "uav/tracking/kalman_iou_tracker.hpp"
@@ -618,11 +619,37 @@ void test_cli_options() {
       std::string_view{"out/tracks.txt"},
       std::string_view{"--output-video"},
       std::string_view{"out/overlay.avi"},
+      std::string_view{"--output-metrics"},
+      std::string_view{"out/metrics.csv"},
   };
   const auto video_run = uav::parse_cli(video_run_args);
   require(video_run.action == uav::CliAction::run, "video run action parsed");
   require(video_run.output_video_path == "out/overlay.avi",
           "output_video_path is parsed");
+  require(video_run.output_metrics_path == "out/metrics.csv",
+          "output_metrics_path is parsed");
+
+  const std::array replay_with_metrics_args{
+      std::string_view{"--replay-mot"},
+      std::string_view{"data/processed/mot/V_DRONE_001"},
+      std::string_view{"--output-metrics"},
+      std::string_view{"out/replay_metrics.csv"},
+  };
+  const auto replay_with_metrics = uav::parse_cli(replay_with_metrics_args);
+  require(replay_with_metrics.action == uav::CliAction::replay_mot &&
+              replay_with_metrics.output_metrics_path ==
+                  "out/replay_metrics.csv",
+          "--replay-mot accepts --output-metrics");
+
+  const std::array duplicate_metrics{
+      std::string_view{"--config"},         std::string_view{"a.yaml"},
+      std::string_view{"--input"},          std::string_view{"in.mp4"},
+      std::string_view{"--output-metrics"}, std::string_view{"a.csv"},
+      std::string_view{"--output-metrics"}, std::string_view{"b.csv"},
+  };
+  require_invalid_argument(
+      [&] { static_cast<void>(uav::parse_cli(duplicate_metrics)); },
+      "may only be specified once");
 
   const std::array duplicate_video{
       std::string_view{"--config"},       std::string_view{"a.yaml"},
@@ -1285,6 +1312,179 @@ void test_video_visualizer_contract_and_roundtrip() {
   std::filesystem::remove_all(temp_dir);
 }
 
+void test_metrics_aggregator_and_percentiles() {
+  const auto empty_stats = uav::compute_latency_stats({});
+  require(empty_stats.min_us == 0 && empty_stats.max_us == 0 &&
+              empty_stats.p50_us == 0 && empty_stats.mean_us == 0.0,
+          "empty samples return zero latency stats");
+
+  const std::array<std::int64_t, 1> single{42};
+  const auto single_stats = uav::compute_latency_stats(single);
+  require(single_stats.min_us == 42 && single_stats.p50_us == 42 &&
+              single_stats.p95_us == 42 && single_stats.p99_us == 42 &&
+              single_stats.max_us == 42 &&
+              std::abs(single_stats.mean_us - 42.0) < 1e-6,
+          "single sample sets all percentiles and mean identically");
+
+  // 20 samples: 100..2000 step 100 in non-sorted order.
+  // Nearest-rank indices (1-based): p50 -> ceil(10)=10 (1000),
+  // p95 -> ceil(19)=19 (1900), p99 -> ceil(19.8)=20 (2000).
+  const std::array<std::int64_t, 20> samples{
+      2000, 100, 1500, 300, 1900, 500, 1100, 700,  1700, 900,
+      200,  400, 600,  800, 1000, 1200, 1400, 1600, 1800, 1300};
+  const auto stats = uav::compute_latency_stats(samples);
+  require(stats.min_us == 100 && stats.max_us == 2000,
+          "min and max are computed from unsorted input");
+  require(std::abs(stats.mean_us - 1050.0) < 1e-6,
+          "mean is computed accurately");
+  require(stats.p50_us == 1000 && stats.p95_us == 1900 &&
+              stats.p99_us == 2000,
+          "nearest-rank p50/p95/p99 match specification");
+
+  RecordingMetricsSink downstream;
+  uav::MetricsAggregator aggregator{&downstream};
+  aggregator.write(uav::FrameMetrics{
+      .frame_id = 1U,
+      .captured_at = uav::Timestamp{0},
+      .detection_count = 2U,
+      .track_count = 1U,
+      .processing_time = std::chrono::microseconds{500},
+      .detection_time = std::chrono::microseconds{400},
+      .tracking_time = std::chrono::microseconds{100},
+  });
+  aggregator.write(uav::FrameMetrics{
+      .frame_id = 2U,
+      .captured_at = uav::Timestamp{33'333},
+      .detection_count = 3U,
+      .track_count = 2U,
+      .processing_time = std::chrono::microseconds{900},
+      .detection_time = std::chrono::microseconds{700},
+      .tracking_time = std::chrono::microseconds{200},
+  });
+  const auto summary = aggregator.summarize();
+  require(downstream.frame_ids == std::vector<uav::FrameId>{1U, 2U},
+          "MetricsAggregator forwards writes to downstream sink");
+  require(summary.frame_count == 2U && summary.total_detections == 5U &&
+              summary.total_tracks == 3U,
+          "MetricsAggregator totals frame, detection, and track counts");
+  require(summary.total_processing_us == 1400 &&
+              summary.total_detection_us == 1100 &&
+              summary.total_tracking_us == 300,
+          "MetricsAggregator sums stage durations");
+  require(summary.detection.min_us == 400 && summary.detection.max_us == 700 &&
+              summary.tracking.min_us == 100 && summary.tracking.max_us == 200,
+          "MetricsAggregator computes per-stage latency stats");
+}
+
+void test_csv_metrics_writer_and_pipeline_timing() {
+  const auto temp_dir =
+      std::filesystem::temp_directory_path() / "uav_csv_metrics_test";
+  std::filesystem::remove_all(temp_dir);
+  std::filesystem::create_directories(temp_dir);
+  const auto csv_path = temp_dir / "metrics.csv";
+  const auto input_path = temp_dir / "input.mp4";
+  {
+    std::ofstream placeholder{input_path};
+    placeholder << "placeholder";
+  }
+
+  const std::array protected_paths{input_path, temp_dir / "tracks.csv"};
+  uav::validate_metrics_output_path(csv_path, protected_paths);
+
+  require_invalid_argument(
+      [&] { uav::validate_metrics_output_path(temp_dir / "metrics.txt"); },
+      "unsupported metrics output extension");
+  require_invalid_argument(
+      [&] {
+        uav::validate_metrics_output_path(temp_dir / "missing" / "metrics.csv");
+      },
+      "parent directory does not exist");
+  require_invalid_argument(
+      [&] {
+        uav::validate_metrics_output_path(temp_dir / "tracks.csv",
+                                          protected_paths);
+      },
+      "collides");
+
+  {
+    uav::CsvMetricsWriter writer{csv_path};
+    require_invalid_argument(
+        [&] {
+          writer.write(uav::FrameMetrics{
+              .frame_id = 0U,
+              .captured_at = uav::Timestamp{0},
+          });
+        },
+        "frame ID >= 1");
+    require_invalid_argument(
+        [&] {
+          writer.write(uav::FrameMetrics{
+              .frame_id = 1U,
+              .captured_at = uav::Timestamp{0},
+              .processing_time = std::chrono::microseconds{-1},
+          });
+        },
+        "non-negative duration");
+
+    writer.write(uav::FrameMetrics{
+        .frame_id = 1U,
+        .captured_at = uav::Timestamp{0},
+        .detection_count = 2U,
+        .track_count = 1U,
+        .processing_time = std::chrono::microseconds{650},
+        .detection_time = std::chrono::microseconds{500},
+        .tracking_time = std::chrono::microseconds{150},
+    });
+    writer.write(uav::FrameMetrics{
+        .frame_id = 2U,
+        .captured_at = uav::Timestamp{33'333},
+        .detection_count = 0U,
+        .track_count = 1U,
+        .processing_time = std::chrono::microseconds{420},
+        .detection_time = std::chrono::microseconds{320},
+        .tracking_time = std::chrono::microseconds{100},
+    });
+    require(writer.rows_written() == 2U, "CsvMetricsWriter counts rows");
+  }
+
+  {
+    std::ifstream in{csv_path};
+    const std::string content{std::istreambuf_iterator<char>{in}, {}};
+    require(
+        content ==
+            "frame_id,captured_at_us,detection_count,track_count,"
+            "detection_us,tracking_us,processing_us\n"
+            "1,0,2,1,500,150,650\n"
+            "2,33333,0,1,320,100,420\n",
+        "CsvMetricsWriter writes deterministic header and rows");
+  }
+
+  require_invalid_argument(
+      [&] { uav::CsvMetricsWriter duplicate{csv_path}; }, "already exists");
+
+  const auto pipeline_csv = temp_dir / "pipeline_metrics.csv";
+  {
+    TimestampSource source{{uav::Timestamp{0}, uav::Timestamp{40'000}}};
+    EmptyDetector detector;
+    EmptyTracker tracker;
+    uav::CsvMetricsWriter writer{pipeline_csv};
+    uav::MetricsAggregator aggregator{&writer};
+    uav::TrackingPipeline pipeline{source, detector, tracker, aggregator};
+    const auto run_summary = pipeline.run();
+    const auto metrics_summary = aggregator.summarize();
+    require(run_summary.frames_processed == 2U &&
+                metrics_summary.frame_count == 2U &&
+                writer.rows_written() == 2U,
+            "pipeline records stage timings into aggregator and CSV");
+    require(metrics_summary.detection.min_us >= 0 &&
+                metrics_summary.tracking.min_us >= 0 &&
+                metrics_summary.processing.min_us >= 0,
+            "pipeline stage timings are non-negative");
+  }
+
+  std::filesystem::remove_all(temp_dir);
+}
+
 }  // namespace
 
 int main() {
@@ -1317,6 +1517,10 @@ int main() {
                 test_overlay_formatting_and_path_validation},
       std::pair{"video visualizer contract and roundtrip",
                 test_video_visualizer_contract_and_roundtrip},
+      std::pair{"metrics aggregator and percentiles",
+                test_metrics_aggregator_and_percentiles},
+      std::pair{"CSV metrics writer and pipeline timing",
+                test_csv_metrics_writer_and_pipeline_timing},
   };
 
   std::size_t failures = 0;

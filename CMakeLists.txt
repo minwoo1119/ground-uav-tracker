@@ -33,6 +33,7 @@ add_library(uav_core
   src/detection/onnx_yolox_detector.cpp
   src/detection/yolox_preprocessor.cpp
   src/detection/yolox_postprocessor.cpp
+  src/telemetry/metrics_logger.cpp
   src/telemetry/mot_track_writer.cpp
   src/tracking/kalman_iou_tracker.cpp
   src/video/mot_sequence_source.cpp
