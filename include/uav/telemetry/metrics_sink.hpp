@@ -13,6 +13,8 @@ struct FrameMetrics {
   std::size_t detection_count{};
   std::size_t track_count{};
   std::chrono::microseconds processing_time{};
+  std::chrono::microseconds detection_time{};
+  std::chrono::microseconds tracking_time{};
 };
 
 class IMetricsSink {

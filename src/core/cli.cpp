@@ -67,6 +67,12 @@ CliOptions parse_cli(std::span<const std::string_view> arguments) {
             "--output-video may only be specified once");
       }
       options.output_video_path = require_value(arguments, index, argument);
+    } else if (argument == "--output-metrics") {
+      if (options.output_metrics_path.has_value()) {
+        throw std::invalid_argument(
+            "--output-metrics may only be specified once");
+      }
+      options.output_metrics_path = require_value(arguments, index, argument);
     } else {
       throw std::invalid_argument("unknown option: " + std::string{argument});
     }
@@ -101,15 +107,17 @@ std::string cli_usage() {
       "  uav-tracker --version\n"
       "  uav-tracker self-check\n"
       "  uav-tracker --replay-mot <mot-sequence-dir> "
-      "[--output-tracks <path>]\n"
+      "[--output-tracks <path>] [--output-metrics <path>]\n"
       "  uav-tracker --config <path> --input <video> "
-      "[--output-tracks <path>] [--output-video <path>]\n"
+      "[--output-tracks <path>] [--output-video <path>] "
+      "[--output-metrics <path>]\n"
       "\n"
       "Options:\n"
       "  --replay-mot <dir>  Replay a MOT Challenge sequence directory "
       "(seqinfo.ini + gt/gt.txt) through KalmanIoUTracker\n"
       "  --output-tracks <path>  Write tracks as MOTChallenge result rows\n"
       "  --output-video <path>   Write annotated overlay video (.avi/.mp4)\n"
+      "  --output-metrics <path> Write per-frame latency metrics CSV (.csv)\n"
       "  --config <path>     Strict runtime configuration file path\n"
       "  --input <video>     Video file path (camera and stream unsupported)\n";
 }

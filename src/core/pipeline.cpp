@@ -37,9 +37,18 @@ RunSummary TrackingPipeline::run(const RunOptions& options) {
 
     const auto started_at = std::chrono::steady_clock::now();
     auto detections = detector_.detect(*frame);
+    const auto after_detect = std::chrono::steady_clock::now();
     auto tracks = tracker_.update(*frame, detections);
+    const auto finished_at = std::chrono::steady_clock::now();
+
+    const auto detection_elapsed =
+        std::chrono::duration_cast<std::chrono::microseconds>(after_detect -
+                                                              started_at);
+    const auto tracking_elapsed =
+        std::chrono::duration_cast<std::chrono::microseconds>(finished_at -
+                                                              after_detect);
     const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now() - started_at);
+        finished_at - started_at);
 
     summary.detections_produced += detections.size();
     summary.tracks_produced += tracks.size();
@@ -51,6 +60,8 @@ RunSummary TrackingPipeline::run(const RunOptions& options) {
         .detection_count = detections.size(),
         .track_count = tracks.size(),
         .processing_time = elapsed,
+        .detection_time = detection_elapsed,
+        .tracking_time = tracking_elapsed,
     };
     if (track_sink_ != nullptr) {
       track_sink_->write(*frame, tracks);
