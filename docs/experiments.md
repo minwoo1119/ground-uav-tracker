@@ -94,3 +94,11 @@
 - 자동 검증: ONNX/OpenCV 활성 CTest에서 core unit, CLI video, detector integration 3개 통과
 - 해석 제한: 0 detection은 미학습 model 결과이며 정확도 실패/성공을 의미하지 않음. 단일 frame 처리 시간은 FPS 또는 latency 기준으로 기록하지 않음
 - 미검증: 학습 checkpoint end-to-end 결과, 전체 영상 평가, 화면 시각화, camera/RTSP, TensorRT/Jetson
+
+## 배치 평가 자동화 (`scripts/run_e2e_eval.py`)
+
+다중 시퀀스 또는 `splits/test_videos.txt` 기준 비교 실험은 `scripts/run_e2e_eval.py`를 통해 C++ `uav-tracker` 실행, TrackEval(시퀀스별·micro-pooled·macro-mean) 지표 계산, 프레임별 지연 CSV(`detection_us`/`tracking_us`/`processing_us` nearest-rank 백분위) 집계를 `<output-dir>/summary.json`에 일괄 기록합니다.
+
+- `replay-mot` 모드: GT detection 리플레이 기반 tracking-only 진단(검출 성능 아님)
+- `video-inference` 모드: 실제 영상 ONNX 검출 + 추적 종단 평가(단, 미학습 smoke 모델 결과나 `max_frames` 제한 실행 결과는 정확도/실시간 성능 기준으로 기록하지 않음)
+- 결과 디렉터리(`evaluation/results/` 등)와 생성 영상·CSV는 Git 제외 대상입니다.
