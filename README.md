@@ -29,7 +29,8 @@
 - OpenCV 영상 → ONNX detector → tracker의 strict config 기반 C++ CLI 연결
 - 검출·추적 결과 오버레이 렌더링 및 영상 파일 저장(`--output-video`) 구현
 - 프레임별 검출·추적 지연 CSV 로거(`--output-metrics`) 및 지연 백분위 요약(`p50/p95/max`) 구현
-- CUDA 전체 학습, 정확도 평가, 실시간 GUI 화면 표시와 Jetson/TensorRT 장치 검증은 후속 단계
+- C++ CLI → TrackEval + 지연 CSV 종단 배치 평가 러너(`scripts/run_e2e_eval.py`) 구현
+- CUDA 전체 학습, 학습 완료 모델 정확도 평가, 실시간 GUI 화면 표시와 Jetson/TensorRT 장치 검증은 후속 단계
 
 기존 초기 세팅 작업을 불필요하게 반복하지 않는다.
 

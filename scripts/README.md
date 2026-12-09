@@ -32,6 +32,8 @@
 | `test_converter.py` | 모의 MAT5/MP4 버퍼 기반 단위 테스트 + 실제 라벨 파일 회귀 테스트(선택) |
 | `evaluate_tracking.py` | MOT GT와 C++ tracker 결과를 TrackEval HOTA/CLEAR/Identity 지표로 비교 |
 | `test_tracking_evaluation.py` | 완전 일치, 누락, ID switch, 잘못된 MOT 행에 대한 평가 어댑터 테스트 |
+| `run_e2e_eval.py` | 다중 시퀀스(`--sequences` 또는 `--split-file`)에 대해 C++ `uav-tracker` 실행 → TrackEval 집계 + 지연 CSV 통계를 `summary.json`으로 통합 |
+| `test_e2e_eval.py` | 배치 평가 러너의 split 파싱, CSV 지연 통계, micro/macro 집계, stub CLI 및 오류 경로 테스트 |
 | `download_rgb_videos.py` | 고정된 공식 commit에서 RGB MP4 285개를 받아 크기와 Git blob SHA-1 검증 |
 | `export_coco.py` | 마스터 JSON·split·실제 MP4를 검증하고 YOLOX용 COCO 이미지/annotation 생성 |
 | `train_yolox.py` | CUDA Windows 호스트에서 4클래스 YOLOX-s 학습 실행 |
@@ -93,6 +95,33 @@ Linux에서는 `.venv-eval/bin/python`을 사용합니다. 결과는 JSON으로 
 > 원본 `.mat` 라벨에는 객체 ID가 없습니다. MOT GT의 ID는 변환기에서 IoU 연결로 파생한 값이므로 IDF1, IDSW, AssA는 **파생 ID 기준 tracking-only 진단값**입니다. 또한 tracker 입력 자체가 GT detection이므로 이 결과를 실제 검출 모델의 end-to-end 성능으로 표현하면 안 됩니다.
 >
 > 객체 연결 후보는 같은 클래스의 직전 프레임 객체로 제한하지만, `track_id` 자체는 시퀀스 전체에서 고유하게 부여합니다. 따라서 MOT 출력이 클래스 ID를 별도로 보존하지 않아도 서로 다른 클래스가 동일한 `(frame, track_id)`를 만들지 않습니다.
+
+#### 다중 시퀀스 종단 배치 평가 (`run_e2e_eval.py`)
+
+`run_e2e_eval.py`는 C++ `uav-tracker` 실행, TrackEval(시퀀스별·micro-pooled·macro-mean) 평가, `--output-metrics` 7열 CSV 지연 통계 집계를 한 번에 수행해 `<output-dir>/summary.json`과 stdout JSON으로 기록합니다. 기존 결과 보호를 위해 비어 있지 않은 `--output-dir`는 거부합니다.
+
+```powershell
+# 1) GT detection replay 기반 tracking-only 배치 평가
+.\.venv-eval\Scripts\python.exe scripts\run_e2e_eval.py `
+  --mode replay-mot `
+  --tracker-bin build-cpu\Release\uav-tracker.exe `
+  --mot-root data\processed_sample\mot `
+  --output-dir evaluation\results\replay-batch `
+  --sequences V_DRONE_001 V_AIRPLANE_007 V_BIRD_009
+
+# 2) 실제 영상 ONNX 검출·추적 배치 평가 (학습된 ONNX 준비 후 test_videos.txt 활용)
+.\.venv-eval\Scripts\python.exe scripts\run_e2e_eval.py `
+  --mode video-inference `
+  --tracker-bin build-onnx\Release\uav-tracker.exe `
+  --mot-root data\processed\video_v\mot `
+  --videos-dir data\raw\Video_V `
+  --config configs\local-runtime.yaml `
+  --split-file data\processed\video_v\splits\test_videos.txt `
+  --output-dir evaluation\results\e2e-test `
+  --extra-path C:\path\to\opencv\build\x64\vc16\bin
+```
+
+`--save-overlay-video`를 추가하면 `video-inference` 모드에서 시퀀스별 `overlay.avi`도 함께 저장합니다. `replay-mot` 결과는 `tracking_only_from_ground_truth_detections`, `video-inference` 결과는 `end_to_end_video_detector_and_tracker`로 `evaluation_scope`를 명시해 혼동을 막습니다.
 
 ### 3.4 전체 파이프라인 일괄 실행 (`all`)
 

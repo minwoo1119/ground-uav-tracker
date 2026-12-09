@@ -257,13 +257,25 @@ def _as_int(value: Any) -> int:
     return int(value)
 
 
+VALID_EVALUATION_SCOPES = (
+    "tracking_only_from_ground_truth_detections",
+    "end_to_end_video_detector_and_tracker",
+)
+
+
 def evaluate_tracking(
     sequence_dir: Path,
     tracker_result_path: Path,
     iou_threshold: float = 0.5,
+    *,
+    evaluation_scope: str = "tracking_only_from_ground_truth_detections",
 ) -> dict[str, Any]:
     if not math.isfinite(iou_threshold) or not 0.0 < iou_threshold <= 1.0:
         raise EvaluationError("IoU threshold must be in the range (0, 1]")
+    if evaluation_scope not in VALID_EVALUATION_SCOPES:
+        raise EvaluationError(
+            f"unsupported evaluation_scope: {evaluation_scope!r}"
+        )
 
     np, trackeval = _load_dependencies()
     sequence_info = read_sequence_info(Path(sequence_dir))
@@ -287,10 +299,26 @@ def evaluate_tracking(
         {"THRESHOLD": iou_threshold, "PRINT_CONFIG": False}
     ).eval_sequence(data)
 
+    limitations = [
+        "Ground-truth track IDs are derived by the dataset conversion "
+        "pipeline, not supplied by the source labels.",
+    ]
+    if evaluation_scope == "tracking_only_from_ground_truth_detections":
+        limitations.append(
+            "Metrics evaluate tracking association from replayed ground-truth "
+            "detections, not end-to-end detector performance."
+        )
+    else:
+        limitations.append(
+            "TrackEval evaluates class-agnostic airborne-object boxes; "
+            "per-class detection precision/recall must be evaluated separately."
+        )
+    limitations.append("No pass/fail acceptance threshold is defined.")
+
     return {
         "schema_version": "1.0",
         "tool": {"name": "TrackEval", "version": version("trackeval")},
-        "evaluation_scope": "tracking_only_from_ground_truth_detections",
+        "evaluation_scope": evaluation_scope,
         "inputs": {
             "sequence_dir": str(sequence_dir),
             "tracker_results": str(tracker_result_path),
@@ -335,13 +363,7 @@ def evaluate_tracking(
                 "IDFN": _as_int(identity_result["IDFN"]),
             },
         },
-        "limitations": [
-            "Ground-truth track IDs are derived by the dataset conversion "
-            "pipeline, not supplied by the source labels.",
-            "Metrics evaluate tracking association from replayed ground-truth "
-            "detections, not end-to-end detector performance.",
-            "No pass/fail acceptance threshold is defined.",
-        ],
+        "limitations": limitations,
     }
 
 
