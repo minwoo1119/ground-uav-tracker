@@ -50,4 +50,4 @@ Frame pixel buffer
   -> KalmanIoUTracker
 ```
 
-CPU reference 경로는 `Frame` 소유 BGR8 buffer, BGR CHW 전처리와 ONNX Runtime 1.23.2 adapter로 구현되었습니다. 아직 결정하지 않은 부분은 실제 threshold, detector 실행 주기, GPU/zero-copy pixel memory 및 CLI 구성 방식입니다. TensorRT/Jetson adapter도 이 postprocessor 계약을 재사용할 수 있지만 대상 장치에서 별도 검증해야 합니다.
+CPU reference 경로는 `Frame` 소유 BGR8 buffer, BGR CHW 전처리, ONNX Runtime 1.23.2 adapter와 strict runtime config CLI(`--config --input`)로 구현되었습니다. 아직 결정하지 않은 부분은 학습 모델 기준 실제 threshold, detector 실행 주기 및 GPU/zero-copy pixel memory입니다. TensorRT/Jetson adapter도 이 postprocessor 계약을 재사용할 수 있지만 대상 장치에서 별도 검증해야 합니다.

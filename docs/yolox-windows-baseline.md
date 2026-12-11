@@ -87,5 +87,5 @@ exporter는 ONNX checker와 ONNX Runtime CPU 추론을 실행합니다. 4클래�
 
 ## 검증 경계
 
-- 검증됨: 데이터 다운로드 무결성, 전체 COCO 변환, 4클래스 모델 생성, 공식 가중치의 호환 계층 로드, CPU forward/backward, ONNX export/check/runtime, C++ BGR 전처리·ONNX Runtime CPU inference·raw tensor decode/NMS
-- 미검증: CUDA 학습, AP/Recall, 새 오탐률, 실제 영상 detector→tracker 연결, TensorRT engine, Jetson FPS/latency/power
+- 검증됨: 데이터 다운로드 무결성, 전체 COCO 변환, 4클래스 모델 생성, 공식 가중치의 호환 계층 로드, CPU forward/backward, ONNX export/check/runtime, C++ BGR 전처리·ONNX Runtime CPU inference·raw tensor decode/NMS·실제 영상 CLI(`--config --input`, `--output-tracks`, `--output-video`, `--output-metrics`) 및 배치 평가 러너(`run_e2e_eval.py`) 구조
+- 미검증: CUDA 전체 학습, 학습 모델 AP/Recall 및 새 오탐률, 학습 모델 기준 종단 추적 정확도, TensorRT engine, Jetson FPS/latency/power
