@@ -16,8 +16,9 @@ IFrameSource ---------------------------------> Frame -> IDetector -------------
                                                                       +--------------------+--------------------+
                                                                       v                    v                    v
                                                                  ITrackSink          IMetricsSink        IFrameObserver
-                                                                   └─ MotTrackWriter   ├─ MetricsAggregator └─ OpenCvVideoVisualizer (선택)
-                                                                                       └─ CsvMetricsWriter (선택)
+                                                                   └─ MotTrackWriter   ├─ MetricsAggregator └─ CompositeFrameObserver
+                                                                                       └─ CsvMetricsWriter       ├─ OpenCvVideoVisualizer (선택)
+                                                                                                                 └─ MjpegStreamVisualizer (선택)
 ```
 
 `TrackingPipeline`은 프레임 순서 검증(단조 증가 timestamp 보장), `detect` → `update` → 선택적 track sink → metrics sink → 선택적 frame observer 호출 순서 및 처리 개수/시간 집계를 담당합니다. `ITrackSink`와 `IFrameObserver`를 전달하지 않으면 추적 결과 파일이나 오버레이 영상을 생성하지 않습니다.
@@ -75,10 +76,12 @@ OnnxYoloXDetector -> ONNX Runtime CPU -> raw float[8400][9]
 - `OnnxYoloXDetector`: CMake `UAV_ENABLE_ONNXRUNTIME=ON`일 때 CPU session을 만들고 static `[1,3,640,640]` input과 `[1,8400,9]` float output을 검증한 뒤 `YoloXPostprocessor`에 전달합니다.
 - `UAV_ENABLE_ONNXRUNTIME=OFF`가 기본값이므로 외부 runtime 없이 기존 build와 MOT 테스트가 유지됩니다. package 연결과 실제 smoke test 절차는 [ONNX Runtime detector 문서](onnx-runtime-detector.md)에 기록합니다.
 
-### 6. 오버레이 시각화 및 영상 저장
+### 6. 오버레이 시각화, 영상 저장 및 원격 MJPEG 스트리밍
 
 - 순수 C++ 보조 계층(`include/uav/visualization/overlay.hpp`): 경계 상자 클램핑, 검출·추적·HUD 라벨 포맷, 상태별 색상, 확장자별 코덱 선택(`.avi`/`MJPG`, `.mp4`/`mp4v`)과 덮어쓰기/충돌 방지 경로 검증을 제공합니다.
-- `OpenCvVideoVisualizer`: `UAV_HAS_OPENCV=1`일 때 입력 `Frame`의 BGR8 복사본에 검출 박스, 활성 트랙(`removed` 제외), 측정 HUD를 렌더링하고 `cv::VideoWriter`로 저장합니다. `UAV_HAS_OPENCV=0`일 때는 명시적 오류를 반환합니다. 자세한 계약은 [시각화 문서](visualization.md)에 기록합니다.
+- `CompositeFrameObserver`: 여러 `IFrameObserver`를 등록 순서대로 호출해 파일 저장과 원격 스트리밍을 함께 사용할 수 있게 합니다.
+- `OpenCvVideoVisualizer`: `UAV_HAS_OPENCV=1`일 때 입력 `Frame`의 BGR8 복사본에 검출 박스, 활성 트랙(`removed` 제외), 측정 HUD를 렌더링하고 `cv::VideoWriter`로 저장합니다.
+- `MjpegStreamVisualizer`: 추가 외부 라이브러리 없이 경량 HTTP MJPEG(`GET /`, `GET /stream`, `GET /health`)를 제공하며, 접속한 클라이언트가 0명일 때는 렌더링과 JPEG 인코딩을 생략합니다. 자세한 계약은 [시각화 문서](visualization.md)에 기록합니다.
 
 ### 7. 프레임별 지연 텔레메트리 로깅
 

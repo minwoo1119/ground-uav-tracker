@@ -13,10 +13,11 @@ build-onnx\Release\uav-tracker.exe `
   --input data\raw\sample.mp4 `
   --output-tracks outputs\sample-tracks.txt `
   --output-video outputs\sample-overlay.avi `
-  --output-metrics outputs\sample-metrics.csv
+  --output-metrics outputs\sample-metrics.csv `
+  --stream-mjpeg 127.0.0.1:8080
 ```
 
-`--output-tracks`, `--output-video`, `--output-metrics`는 모두 선택 사항입니다. 지정하면 기존 파일을 덮어쓰지 않고 각각 MOTChallenge 형식의 활성 track 행, 검출·추적 오버레이 영상(`.avi`/`.mp4`), 프레임별 지연 CSV(`.csv`)를 기록합니다. 부모 디렉터리는 미리 만들어야 합니다. 세부 규칙은 [시각화 문서](visualization.md)와 [텔레메트리 메트릭 문서](telemetry-metrics.md)를 참고합니다.
+`--output-tracks`, `--output-video`, `--output-metrics`, `--stream-mjpeg`는 모두 선택 사항입니다. 지정하지 않으면 headless로 실행되며, 지정하면 기존 파일을 덮어쓰지 않고 MOTChallenge 트랙 행, 오버레이 영상(`.avi`/`.mp4`), 지연 CSV(`.csv`)를 기록하거나 HTTP MJPEG(`--stream-mjpeg <port|host:port>`)로 실시간 오버레이를 송출합니다. 세부 규칙은 [시각화 문서](visualization.md)와 [텔레메트리 메트릭 문서](telemetry-metrics.md)를 참고합니다.
 
 종료 요약의 `total_processing_us`와 `processing_us`/`detection_us`/`tracking_us`의 `p50/p95/max`는 detector와 tracker 처리 시간 기준이며 영상 decode, 파일 출력, 오버레이 렌더링과 영상 인코딩은 포함하지 않습니다. 따라서 이 값 하나를 FPS나 end-to-end latency 기준으로 해석하지 않습니다.
 

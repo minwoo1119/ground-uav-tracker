@@ -3,11 +3,13 @@
 #include "uav/core/runtime_config.hpp"
 #include "uav/detection/mot_replay_detector.hpp"
 #include "uav/detection/onnx_yolox_detector.hpp"
+#include "uav/telemetry/composite_frame_observer.hpp"
 #include "uav/telemetry/metrics_logger.hpp"
 #include "uav/telemetry/mot_track_writer.hpp"
 #include "uav/tracking/kalman_iou_tracker.hpp"
 #include "uav/video/mot_sequence_source.hpp"
 #include "uav/video/opencv_frame_source.hpp"
+#include "uav/visualization/mjpeg_stream_visualizer.hpp"
 #include "uav/visualization/opencv_video_visualizer.hpp"
 #include "uav/visualization/overlay.hpp"
 
@@ -154,8 +156,13 @@ int run_video_inference(
     const std::filesystem::path& input_path,
     const std::optional<std::filesystem::path>& output_tracks_path,
     const std::optional<std::filesystem::path>& output_video_path,
-    const std::optional<std::filesystem::path>& output_metrics_path) {
+    const std::optional<std::filesystem::path>& output_metrics_path,
+    const std::optional<std::string>& stream_mjpeg_endpoint) {
   const auto config = uav::load_runtime_config(config_path);
+  std::optional<uav::StreamEndpoint> parsed_stream_endpoint;
+  if (stream_mjpeg_endpoint.has_value()) {
+    parsed_stream_endpoint = uav::parse_stream_endpoint(*stream_mjpeg_endpoint);
+  }
   if (output_video_path.has_value()) {
     uav::validate_video_output_path(*output_video_path, input_path,
                                     output_tracks_path);
@@ -202,6 +209,26 @@ int run_video_inference(
         .fps = source.fps(),
     });
   }
+  std::optional<uav::MjpegStreamVisualizer> mjpeg_visualizer;
+  if (parsed_stream_endpoint.has_value()) {
+    mjpeg_visualizer.emplace(uav::MjpegStreamConfig{
+        .bind_address = parsed_stream_endpoint->bind_address,
+        .port = parsed_stream_endpoint->port,
+    });
+    std::cout << "mjpeg-stream: listening on http://"
+              << mjpeg_visualizer->bind_address() << ':'
+              << mjpeg_visualizer->bound_port()
+              << "/ (stream: /stream)\n"
+              << std::flush;
+  }
+
+  uav::CompositeFrameObserver composite_observer;
+  if (video_visualizer.has_value()) {
+    composite_observer.add(&video_visualizer.value());
+  }
+  if (mjpeg_visualizer.has_value()) {
+    composite_observer.add(&mjpeg_visualizer.value());
+  }
 
   uav::TrackingPipeline pipeline{
       source,
@@ -209,12 +236,15 @@ int run_video_inference(
       tracker,
       metrics_sink,
       track_writer.has_value() ? &track_writer.value() : nullptr,
-      video_visualizer.has_value() ? &video_visualizer.value() : nullptr,
+      composite_observer.empty() ? nullptr : &composite_observer,
   };
   const auto summary =
       pipeline.run(uav::RunOptions{.max_frames = config.max_frames});
   if (video_visualizer.has_value()) {
     video_visualizer->close();
+  }
+  if (mjpeg_visualizer.has_value()) {
+    mjpeg_visualizer->stop();
   }
   const auto metrics_summary = metrics_sink.summarize();
 
@@ -234,6 +264,12 @@ int run_video_inference(
   if (metrics_writer.has_value()) {
     std::cout << "  metrics_output:      "
               << metrics_writer->output_path().string() << '\n';
+  }
+  if (mjpeg_visualizer.has_value()) {
+    std::cout << "  mjpeg_streamed:      "
+              << mjpeg_visualizer->frames_streamed() << '\n'
+              << "  mjpeg_skipped_idle:  "
+              << mjpeg_visualizer->frames_skipped_idle() << '\n';
   }
   return 0;
 }
@@ -287,7 +323,8 @@ int main(int argc, char* argv[]) {
         options.output_metrics_path.has_value()
             ? std::optional<std::filesystem::path>{
                   *options.output_metrics_path}
-            : std::nullopt);
+            : std::nullopt,
+        options.stream_mjpeg_endpoint);
   } catch (const std::invalid_argument& error) {
     std::cerr << "error: " << error.what() << "\n\n" << uav::cli_usage();
     return 2;

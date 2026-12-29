@@ -16,7 +16,7 @@
 | **C++20 영상 입력** | `IFrameSource`, `MotSequenceFrameSource`(metadata-only), `OpenCvFrameSource`(OpenCV 4.11.0, owned BGR8 복사, `fps()`/`image_size()` 조회) | USB/CSI 카메라, RTSP, GStreamer/NVDEC 입력, GPU zero-copy 버퍼 |
 | **C++20 검출기** | `IDetector`, `MotReplayDetector`, 순수 C++ `preprocess_yolox_bgr`, `OnnxYoloXDetector`(ONNX Runtime 1.23.2 CPU), `YoloXPostprocessor`(stride 8/16/32 decode + NMS) | `TensorRtYoloXDetector`(`UAV_ENABLE_TENSORRT=ON`), CUDA 전처리, 추론 주기(skip/async) |
 | **C++20 추적기** | `ITracker`, 2D 등속 `KalmanBoxFilter` + 탐욕적 IoU 매칭 `KalmanIoUTracker`(`tentative/confirmed/lost/removed`) | 헝가리안 매칭, 외형(ReID)/Optical Flow 보강, 다중 클래스 제약 정책 비교 |
-| **C++20 출력·시각화·텔레메트리** | `ITrackSink`(`MotTrackWriter`), `IFrameObserver`(`OpenCvVideoVisualizer` + 순수 C++ `overlay.cpp`), `IMetricsSink`(`MetricsAggregator` + `CsvMetricsWriter` 7열 CSV) | 실시간 GUI 창(`cv::imshow`), 추적 궤적(trail), 하드웨어 리소스(CPU/GPU/전력/온도) 프로파일링 |
+| **C++20 출력·시각화·텔레메트리** | `ITrackSink`(`MotTrackWriter`), `IFrameObserver`(`CompositeFrameObserver`, `OpenCvVideoVisualizer`, `MjpegStreamVisualizer` 원격 HTTP MJPEG + 순수 C++ `overlay.cpp`), `IMetricsSink`(`MetricsAggregator` + `CsvMetricsWriter` 7열 CSV) | 로컬 GUI 창(`cv::imshow`), 추적 궤적(trail), Jetson NVENC RTSP, 하드웨어 리소스(CPU/GPU/전력/온도) 프로파일링 |
 | **CLI·설정·배치 평가** | strict 2단계 설정 파서(`runtime_config.cpp`), `uav-tracker` CLI(`self-check`, `--replay-mot`, `--config --input`, `--output-tracks`, `--output-video`, `--output-metrics`), TrackEval 1.3.0 단일(`evaluate_tracking.py`)·종단 배치 평가 러너(`run_e2e_eval.py`) | 학습 완료 ONNX 기준 `test_videos.txt` 42시퀀스 전수 평가, 성능 합격 기준(TBD) |
 
 ---
@@ -183,7 +183,7 @@ export된 YOLOX 모델(`decode_in_inference=false`)의 raw tensor `[8400, 9]`를
 ```text
 uav-tracker --help | --version | self-check
 uav-tracker --replay-mot <mot-dir> [--output-tracks <txt>] [--output-metrics <csv>]
-uav-tracker --config <yaml> --input <video> [--output-tracks <txt>] [--output-video <avi|mp4>] [--output-metrics <csv>]
+uav-tracker --config <yaml> --input <video> [--output-tracks <txt>] [--output-video <avi|mp4>] [--output-metrics <csv>] [--stream-mjpeg <port|host:port>]
 ```
 
 세부 실행 명령과 설정 스키마는 [runtime-config.md](runtime-config.md), [visualization.md](visualization.md), [telemetry-metrics.md](telemetry-metrics.md), [scripts/README.md](../scripts/README.md)를 참고합니다.

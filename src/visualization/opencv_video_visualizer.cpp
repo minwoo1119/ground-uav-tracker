@@ -13,6 +13,7 @@
 
 #if defined(UAV_HAS_OPENCV) && UAV_HAS_OPENCV
 #include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/videoio.hpp>
 #endif
@@ -200,6 +201,29 @@ Frame render_overlay_bgr(const Frame& frame,
   };
 }
 
+std::vector<std::uint8_t> encode_overlay_jpeg(
+    const Frame& frame,
+    std::span<const Detection> detections,
+    std::span<const Track> tracks,
+    const FrameMetrics& metrics,
+    const OverlayOptions& options,
+    int jpeg_quality) {
+  validate_bgr8_frame(frame);
+  if (jpeg_quality < 1 || jpeg_quality > 100) {
+    throw std::invalid_argument(
+        "JPEG quality must be in the range [1, 100]");
+  }
+  cv::Mat canvas = copy_frame_to_mat(frame);
+  draw_overlay_inplace(canvas, frame.image_size, detections, tracks, metrics,
+                       options);
+  std::vector<std::uint8_t> encoded;
+  const std::vector<int> params{cv::IMWRITE_JPEG_QUALITY, jpeg_quality};
+  if (!cv::imencode(".jpg", canvas, encoded, params) || encoded.empty()) {
+    throw std::runtime_error("OpenCV failed to encode overlay frame as JPEG");
+  }
+  return encoded;
+}
+
 struct OpenCvVideoVisualizer::Impl {
   VideoVisualizerConfig config{};
   cv::VideoWriter writer{};
@@ -281,6 +305,22 @@ Frame render_overlay_bgr(const Frame& frame,
   validate_bgr8_frame(frame);
   throw std::runtime_error(
       "render_overlay_bgr requires building with OpenCV enabled "
+      "(UAV_ENABLE_OPENCV=ON)");
+}
+
+std::vector<std::uint8_t> encode_overlay_jpeg(const Frame& frame,
+                                              std::span<const Detection>,
+                                              std::span<const Track>,
+                                              const FrameMetrics&,
+                                              const OverlayOptions&,
+                                              int jpeg_quality) {
+  validate_bgr8_frame(frame);
+  if (jpeg_quality < 1 || jpeg_quality > 100) {
+    throw std::invalid_argument(
+        "JPEG quality must be in the range [1, 100]");
+  }
+  throw std::runtime_error(
+      "encode_overlay_jpeg requires building with OpenCV enabled "
       "(UAV_ENABLE_OPENCV=ON)");
 }
 

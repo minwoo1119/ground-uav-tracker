@@ -5,9 +5,11 @@
 #include "uav/telemetry/metrics_sink.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <vector>
 
 namespace uav {
 
@@ -30,6 +32,14 @@ struct VideoVisualizerConfig {
     std::span<const Track> tracks,
     const FrameMetrics& metrics,
     const OverlayOptions& options = {});
+
+[[nodiscard]] std::vector<std::uint8_t> encode_overlay_jpeg(
+    const Frame& frame,
+    std::span<const Detection> detections,
+    std::span<const Track> tracks,
+    const FrameMetrics& metrics,
+    const OverlayOptions& options = {},
+    int jpeg_quality = 80);
 
 class OpenCvVideoVisualizer final : public IFrameObserver {
  public:

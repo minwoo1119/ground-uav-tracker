@@ -38,6 +38,7 @@ add_library(uav_core
   src/tracking/kalman_iou_tracker.cpp
   src/video/mot_sequence_source.cpp
   src/video/opencv_frame_source.cpp
+  src/visualization/mjpeg_stream_visualizer.cpp
   src/visualization/opencv_video_visualizer.cpp
   src/visualization/overlay.cpp
 )
@@ -96,12 +97,15 @@ else()
 endif()
 
 if(UAV_ENABLE_OPENCV)
-  find_package(OpenCV QUIET COMPONENTS core imgproc videoio)
+  find_package(OpenCV QUIET COMPONENTS core imgproc imgcodecs videoio)
   if(OpenCV_FOUND)
-    message(STATUS "OpenCV found (${OpenCV_VERSION}); enabling OpenCvFrameSource and OpenCvVideoVisualizer")
+    message(STATUS "OpenCV found (${OpenCV_VERSION}); enabling OpenCvFrameSource, OpenCvVideoVisualizer, and MjpegStreamVisualizer")
     target_compile_definitions(uav_core PUBLIC UAV_HAS_OPENCV=1)
     target_link_libraries(uav_core PUBLIC ${OpenCV_LIBS})
     target_include_directories(uav_core PUBLIC ${OpenCV_INCLUDE_DIRS})
+    if(WIN32)
+      target_link_libraries(uav_core PUBLIC ws2_32)
+    endif()
   else()
     message(STATUS "OpenCV not found; building with UAV_HAS_OPENCV=0 (MOT replay and KalmanIoUTracker remain enabled)")
     target_compile_definitions(uav_core PUBLIC UAV_HAS_OPENCV=0)
