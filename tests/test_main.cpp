@@ -6,6 +6,7 @@
 #include "uav/detection/onnx_yolox_detector.hpp"
 #include "uav/detection/yolox_preprocessor.hpp"
 #include "uav/detection/yolox_postprocessor.hpp"
+#include "uav/telemetry/composite_frame_observer.hpp"
 #include "uav/telemetry/frame_observer.hpp"
 #include "uav/telemetry/metrics_logger.hpp"
 #include "uav/telemetry/mot_track_writer.hpp"
@@ -13,15 +14,18 @@
 #include "uav/tracking/kalman_iou_tracker.hpp"
 #include "uav/video/mot_sequence_source.hpp"
 #include "uav/video/opencv_frame_source.hpp"
+#include "uav/visualization/mjpeg_stream_visualizer.hpp"
 #include "uav/visualization/opencv_video_visualizer.hpp"
 #include "uav/visualization/overlay.hpp"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -30,8 +34,28 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
+
+#if defined(UAV_HAS_OPENCV) && UAV_HAS_OPENCV
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#endif
+#endif
 
 namespace {
 
@@ -621,6 +645,8 @@ void test_cli_options() {
       std::string_view{"out/overlay.avi"},
       std::string_view{"--output-metrics"},
       std::string_view{"out/metrics.csv"},
+      std::string_view{"--stream-mjpeg"},
+      std::string_view{"0.0.0.0:8080"},
   };
   const auto video_run = uav::parse_cli(video_run_args);
   require(video_run.action == uav::CliAction::run, "video run action parsed");
@@ -628,6 +654,28 @@ void test_cli_options() {
           "output_video_path is parsed");
   require(video_run.output_metrics_path == "out/metrics.csv",
           "output_metrics_path is parsed");
+  require(video_run.stream_mjpeg_endpoint == "0.0.0.0:8080",
+          "stream_mjpeg_endpoint is parsed");
+
+  const std::array duplicate_mjpeg{
+      std::string_view{"--config"},       std::string_view{"a.yaml"},
+      std::string_view{"--input"},        std::string_view{"in.mp4"},
+      std::string_view{"--stream-mjpeg"}, std::string_view{"8080"},
+      std::string_view{"--stream-mjpeg"}, std::string_view{"8081"},
+  };
+  require_invalid_argument(
+      [&] { static_cast<void>(uav::parse_cli(duplicate_mjpeg)); },
+      "may only be specified once");
+
+  const std::array replay_with_mjpeg{
+      std::string_view{"--replay-mot"},
+      std::string_view{"data/processed/mot/V_DRONE_001"},
+      std::string_view{"--stream-mjpeg"},
+      std::string_view{"8080"},
+  };
+  require_invalid_argument(
+      [&] { static_cast<void>(uav::parse_cli(replay_with_mjpeg)); },
+      "cannot be combined");
 
   const std::array replay_with_metrics_args{
       std::string_view{"--replay-mot"},
@@ -1485,6 +1533,285 @@ void test_csv_metrics_writer_and_pipeline_timing() {
   std::filesystem::remove_all(temp_dir);
 }
 
+void test_composite_frame_observer() {
+  TimestampSource source{{uav::Timestamp{10}, uav::Timestamp{20}}};
+  EmptyDetector detector;
+  EmptyTracker tracker;
+  RecordingMetricsSink metrics_sink;
+  RecordingFrameObserver first;
+  RecordingFrameObserver second;
+  uav::CompositeFrameObserver composite;
+  composite.add(nullptr);
+  composite.add(&first);
+  composite.add(&second);
+  require(composite.size() == 2U && !composite.empty(),
+          "composite observer ignores nullptr and tracks added observers");
+
+  uav::TrackingPipeline pipeline{
+      source, detector, tracker, metrics_sink, nullptr, &composite};
+  static_cast<void>(pipeline.run());
+  require(first.frame_ids == std::vector<uav::FrameId>{1U, 2U} &&
+              second.frame_ids == std::vector<uav::FrameId>{1U, 2U},
+          "composite observer forwards every frame to all registered observers");
+}
+
+void test_mjpeg_protocol_and_endpoint_parsing() {
+  require(uav::is_valid_ipv4_address("127.0.0.1") &&
+              uav::is_valid_ipv4_address("0.0.0.0") &&
+              uav::is_valid_ipv4_address("192.168.1.255"),
+          "valid IPv4 literals accepted");
+  require(!uav::is_valid_ipv4_address("256.0.0.1") &&
+              !uav::is_valid_ipv4_address("127.0.0") &&
+              !uav::is_valid_ipv4_address("127.0.0.1.") &&
+              !uav::is_valid_ipv4_address("abc.def.ghi.jkl"),
+          "invalid IPv4 literals rejected");
+
+  const auto port_only = uav::parse_stream_endpoint("8080");
+  require(port_only.bind_address == "127.0.0.1" && port_only.port == 8080U,
+          "port-only endpoint defaults to loopback 127.0.0.1");
+  const auto lan_ep = uav::parse_stream_endpoint("0.0.0.0:9090");
+  require(lan_ep.bind_address == "0.0.0.0" && lan_ep.port == 9090U,
+          "explicit host:port endpoint parsed");
+  const auto localhost_ep = uav::parse_stream_endpoint("localhost:8081");
+  require(localhost_ep.bind_address == "127.0.0.1" &&
+              localhost_ep.port == 8081U,
+          "localhost normalizes to 127.0.0.1");
+
+  require_invalid_argument(
+      [] { static_cast<void>(uav::parse_stream_endpoint("0")); },
+      "[1, 65535]");
+  require_invalid_argument(
+      [] { static_cast<void>(uav::parse_stream_endpoint("70000")); },
+      "[1, 65535]");
+  require_invalid_argument(
+      [] { static_cast<void>(uav::parse_stream_endpoint(":8080")); },
+      "host must not be empty");
+  require_invalid_argument(
+      [] { static_cast<void>(uav::parse_stream_endpoint("badhost:8080")); },
+      "IPv4 address");
+
+  require(uav::parse_http_request_target("GET /stream HTTP/1.1\r\nHost: a\r\n\r\n") ==
+              "/stream",
+          "GET /stream target extracted");
+  require(uav::parse_http_request_target("GET /?t=1 HTTP/1.1\r\n\r\n") == "/",
+          "query string stripped from GET target");
+  require(!uav::parse_http_request_target("POST /stream HTTP/1.1\r\n\r\n")
+               .has_value(),
+          "non-GET request rejected");
+
+  const std::string header = uav::format_mjpeg_http_response_header("uavframe");
+  require(header.find("HTTP/1.1 200 OK\r\n") == 0U &&
+              header.find("multipart/x-mixed-replace; boundary=uavframe\r\n") !=
+                  std::string::npos,
+          "MJPEG response header uses expected multipart boundary");
+
+  const std::array<std::uint8_t, 4> fake_jpeg{0xFFU, 0xD8U, 0xFFU, 0xD9U};
+  const auto part = uav::format_mjpeg_frame_part(fake_jpeg, "uavframe");
+  const std::string part_text{reinterpret_cast<const char*>(part.data()),
+                              part.size()};
+  require(part_text.find("--uavframe\r\nContent-Type: image/jpeg\r\n"
+                         "Content-Length: 4\r\n\r\n") == 0U,
+          "MJPEG frame part encodes Content-Type and Content-Length");
+  require(part.size() >= 6U && part[part.size() - 2U] == '\r' &&
+              part[part.size() - 1U] == '\n',
+          "MJPEG frame part ends with CRLF");
+
+  const std::string index_html = uav::format_mjpeg_index_html_response();
+  require(index_html.find("HTTP/1.1 200 OK\r\n") == 0U &&
+              index_html.find("<img src=\"/stream\"") != std::string::npos,
+          "index HTML response embeds /stream image tag");
+}
+
+#if defined(UAV_HAS_OPENCV) && UAV_HAS_OPENCV
+std::vector<std::uint8_t> loopback_http_get(std::uint16_t port,
+                                            std::string_view request_path,
+                                            std::size_t min_bytes_to_read,
+                                            std::function<void()> on_connected =
+                                                {}) {
+#ifdef _WIN32
+  using Sock = SOCKET;
+  constexpr Sock kInvalid = INVALID_SOCKET;
+  auto close_fd = [](Sock fd) { ::closesocket(fd); };
+#else
+  using Sock = int;
+  constexpr Sock kInvalid = -1;
+  auto close_fd = [](Sock fd) { ::close(fd); };
+#endif
+  const Sock fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  require(fd != kInvalid, "test client created socket");
+#ifdef _WIN32
+  const DWORD timeout_ms = 2000;
+  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO,
+               reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
+#else
+  timeval tv{.tv_sec = 2, .tv_usec = 0};
+  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(port);
+  ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+  const int connected =
+      ::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+  if (connected != 0) {
+    close_fd(fd);
+    throw TestFailure("test client failed to connect to loopback MJPEG server");
+  }
+  const std::string request = "GET " + std::string{request_path} +
+                              " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+  const int sent = static_cast<int>(
+      ::send(fd, request.data(), static_cast<int>(request.size()), 0));
+  if (sent <= 0) {
+    close_fd(fd);
+    throw TestFailure("test client failed to send HTTP GET request");
+  }
+  if (on_connected) {
+    on_connected();
+  }
+  std::vector<std::uint8_t> response;
+  std::array<char, 4096> chunk{};
+  while (response.size() < min_bytes_to_read) {
+    const int n = static_cast<int>(
+        ::recv(fd, chunk.data(), static_cast<int>(chunk.size()), 0));
+    if (n <= 0) {
+      break;
+    }
+    response.insert(response.end(),
+                    reinterpret_cast<const std::uint8_t*>(chunk.data()),
+                    reinterpret_cast<const std::uint8_t*>(chunk.data()) + n);
+    if (min_bytes_to_read == 0U) {
+      break;
+    }
+  }
+  close_fd(fd);
+  return response;
+}
+#endif
+
+void test_mjpeg_visualizer_contract_and_loopback() {
+  require_invalid_argument(
+      [] {
+        uav::MjpegStreamVisualizer server{
+            {.bind_address = "invalid", .port = 0U}};
+      },
+      "valid IPv4 address");
+  require_invalid_argument(
+      [] {
+        uav::MjpegStreamVisualizer server{
+            {.bind_address = "127.0.0.1", .port = 0U, .jpeg_quality = 0}};
+      },
+      "jpeg_quality");
+  require_invalid_argument(
+      [] {
+        uav::MjpegStreamVisualizer server{
+            {.bind_address = "127.0.0.1", .port = 0U, .max_clients = 0U}};
+      },
+      "max_clients");
+
+  constexpr std::uint32_t width = 160U;
+  constexpr std::uint32_t height = 120U;
+  constexpr std::size_t stride = static_cast<std::size_t>(width) * 3U;
+  const uav::Frame frame{
+      .id = 1U,
+      .captured_at = uav::Timestamp{0},
+      .image_size = {.width = width, .height = height},
+      .pixel_format = uav::PixelFormat::bgr8,
+      .row_stride_bytes = stride,
+      .pixel_data = std::vector<std::uint8_t>(stride * height, 20U),
+  };
+  const std::array detections{uav::Detection{
+      .class_id = 2,
+      .confidence = 0.85F,
+      .bounds = {.x = 30.0F, .y = 30.0F, .width = 40.0F, .height = 30.0F},
+      .class_name = "DRONE",
+  }};
+  const std::array tracks{uav::Track{
+      .id = 1U,
+      .bounds = {.x = 30.0F, .y = 30.0F, .width = 40.0F, .height = 30.0F},
+      .state = uav::TrackState::confirmed,
+  }};
+  const uav::FrameMetrics metrics{
+      .frame_id = 1U,
+      .captured_at = uav::Timestamp{0},
+      .detection_count = 1U,
+      .track_count = 1U,
+      .processing_time = std::chrono::microseconds{5'000},
+  };
+
+  if (!uav::MjpegStreamVisualizer::is_compiled_with_opencv()) {
+    require_runtime_error(
+        [&] {
+          static_cast<void>(
+              uav::encode_overlay_jpeg(frame, detections, tracks, metrics));
+        },
+        "UAV_ENABLE_OPENCV=ON");
+    require_runtime_error(
+        [] {
+          uav::MjpegStreamVisualizer server{
+              {.bind_address = "127.0.0.1", .port = 0U}};
+        },
+        "UAV_ENABLE_OPENCV=ON");
+    return;
+  }
+
+#if defined(UAV_HAS_OPENCV) && UAV_HAS_OPENCV
+  const auto jpeg =
+      uav::encode_overlay_jpeg(frame, detections, tracks, metrics, {}, 80);
+  require(jpeg.size() > 4U && jpeg[0] == 0xFFU && jpeg[1] == 0xD8U &&
+              jpeg[jpeg.size() - 2U] == 0xFFU &&
+              jpeg[jpeg.size() - 1U] == 0xD9U,
+          "encode_overlay_jpeg produces valid JPEG SOI/EOI markers");
+
+  uav::MjpegStreamVisualizer server{
+      {.bind_address = "127.0.0.1", .port = 0U, .jpeg_quality = 75}};
+  require(server.bound_port() != 0U, "server binds to ephemeral port");
+
+  // Idle path: 0 clients -> skips rendering/encoding.
+  server.on_frame(frame, detections, tracks, metrics);
+  require(server.frames_skipped_idle() == 1U && server.frames_streamed() == 0U,
+          "MJPEG server skips encoding when no client is connected");
+
+  // Index HTML check.
+  const auto index_bytes = loopback_http_get(server.bound_port(), "/", 100U);
+  const std::string index_text{
+      reinterpret_cast<const char*>(index_bytes.data()), index_bytes.size()};
+  require(index_text.find("HTTP/1.1 200 OK") != std::string::npos &&
+              index_text.find("src=\"/stream\"") != std::string::npos,
+          "GET / returns HTML viewer referencing /stream");
+
+  // Stream check: connect to /stream, wait for server registration, push frame.
+  const auto stream_bytes = loopback_http_get(
+      server.bound_port(), "/stream", 300U, [&] {
+        for (int attempt = 0; attempt < 200; ++attempt) {
+          if (server.active_clients() >= 1U) {
+            break;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        }
+        require(server.active_clients() >= 1U,
+                "server registered /stream client");
+        server.on_frame(frame, detections, tracks, metrics);
+      });
+  const std::string stream_text{
+      reinterpret_cast<const char*>(stream_bytes.data()), stream_bytes.size()};
+  require(stream_text.find("multipart/x-mixed-replace; boundary=uavframe") !=
+              std::string::npos &&
+              stream_text.find("Content-Type: image/jpeg") != std::string::npos,
+          "GET /stream returns multipart MJPEG header and JPEG part");
+  bool found_jpeg_soi = false;
+  for (std::size_t idx = 0U; idx + 1U < stream_bytes.size(); ++idx) {
+    if (stream_bytes[idx] == 0xFFU && stream_bytes[idx + 1U] == 0xD8U) {
+      found_jpeg_soi = true;
+      break;
+    }
+  }
+  require(found_jpeg_soi, "MJPEG stream payload contains JPEG SOI marker");
+  require(server.frames_streamed() == 1U,
+          "MJPEG server increments frames_streamed when client receives frame");
+  server.stop();
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -1521,6 +1848,11 @@ int main() {
                 test_metrics_aggregator_and_percentiles},
       std::pair{"CSV metrics writer and pipeline timing",
                 test_csv_metrics_writer_and_pipeline_timing},
+      std::pair{"composite frame observer", test_composite_frame_observer},
+      std::pair{"MJPEG protocol and endpoint parsing",
+                test_mjpeg_protocol_and_endpoint_parsing},
+      std::pair{"MJPEG visualizer contract and loopback",
+                test_mjpeg_visualizer_contract_and_loopback},
   };
 
   std::size_t failures = 0;

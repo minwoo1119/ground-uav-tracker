@@ -27,7 +27,7 @@
 - DroneDetectionThesis RGB 데이터 분석·변환·분할과 Kalman+IoU 추적 평가 경로 구현
 - YOLOX-s 4클래스 Windows 학습/export 도구와 ONNX Runtime CPU reference detector 구현
 - OpenCV 영상 → ONNX detector → tracker의 strict config 기반 C++ CLI 연결
-- 검출·추적 결과 오버레이 렌더링 및 영상 파일 저장(`--output-video`) 구현
+- 검출·추적 결과 오버레이 영상 저장(`--output-video`) 및 원격 HTTP MJPEG 스트리밍(`--stream-mjpeg`) 구현
 - 프레임별 검출·추적 지연 CSV 로거(`--output-metrics`) 및 지연 백분위 요약(`p50/p95/max`) 구현
 - C++ CLI → TrackEval + 지연 CSV 종단 배치 평가 러너(`scripts/run_e2e_eval.py`) 구현
 - CUDA 전체 학습, 학습 완료 모델 정확도 평가, 실시간 GUI 화면 표시와 Jetson/TensorRT 장치 검증은 후속 단계

@@ -23,6 +23,7 @@ struct CliOptions {
   std::optional<std::string> output_tracks_path{};
   std::optional<std::string> output_video_path{};
   std::optional<std::string> output_metrics_path{};
+  std::optional<std::string> stream_mjpeg_endpoint{};
 };
 
 [[nodiscard]] CliOptions parse_cli(std::span<const std::string_view> arguments);

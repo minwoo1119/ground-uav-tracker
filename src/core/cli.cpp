@@ -73,6 +73,12 @@ CliOptions parse_cli(std::span<const std::string_view> arguments) {
             "--output-metrics may only be specified once");
       }
       options.output_metrics_path = require_value(arguments, index, argument);
+    } else if (argument == "--stream-mjpeg") {
+      if (options.stream_mjpeg_endpoint.has_value()) {
+        throw std::invalid_argument(
+            "--stream-mjpeg may only be specified once");
+      }
+      options.stream_mjpeg_endpoint = require_value(arguments, index, argument);
     } else {
       throw std::invalid_argument("unknown option: " + std::string{argument});
     }
@@ -86,6 +92,11 @@ CliOptions parse_cli(std::span<const std::string_view> arguments) {
     if (options.output_video_path.has_value()) {
       throw std::invalid_argument(
           "--output-video cannot be combined with --replay-mot "
+          "(MOT replay frames have no pixel buffer)");
+    }
+    if (options.stream_mjpeg_endpoint.has_value()) {
+      throw std::invalid_argument(
+          "--stream-mjpeg cannot be combined with --replay-mot "
           "(MOT replay frames have no pixel buffer)");
     }
     return options;
@@ -110,7 +121,7 @@ std::string cli_usage() {
       "[--output-tracks <path>] [--output-metrics <path>]\n"
       "  uav-tracker --config <path> --input <video> "
       "[--output-tracks <path>] [--output-video <path>] "
-      "[--output-metrics <path>]\n"
+      "[--output-metrics <path>] [--stream-mjpeg <port|host:port>]\n"
       "\n"
       "Options:\n"
       "  --replay-mot <dir>  Replay a MOT Challenge sequence directory "
@@ -118,6 +129,8 @@ std::string cli_usage() {
       "  --output-tracks <path>  Write tracks as MOTChallenge result rows\n"
       "  --output-video <path>   Write annotated overlay video (.avi/.mp4)\n"
       "  --output-metrics <path> Write per-frame latency metrics CSV (.csv)\n"
+      "  --stream-mjpeg <port|host:port>  Serve live HTTP MJPEG overlay "
+      "(default host: 127.0.0.1; use 0.0.0.0:<port> for LAN)\n"
       "  --config <path>     Strict runtime configuration file path\n"
       "  --input <video>     Video file path (camera and stream unsupported)\n";
 }
